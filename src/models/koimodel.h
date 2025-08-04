@@ -4,19 +4,12 @@
 
 namespace model {
 
-struct KoiModel : ChessModel<dataset::BatchLoader<chess::Position>> {
-    using DataLoader = dataset::BatchLoader<chess::Position>;
+struct KoiModel : ChessModel {
     SparseInput* in1;
     SparseInput* in2;
 
-    float        lambda = 0.5;
-
-    KoiModel(DataLoader&                train_loader,
-             std::optional<DataLoader>& val_loader,
-             float                      lambda,
-             size_t                     save_rate)
-        : ChessModel(train_loader, val_loader)
-        , lambda(lambda) {
+    KoiModel(float lambda, size_t save_rate)
+        : ChessModel(lambda) {
         in1     = add<SparseInput>(16 * 12 * 64, 32);
         in2     = add<SparseInput>(16 * 12 * 64, 32);
 

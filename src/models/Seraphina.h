@@ -1,12 +1,13 @@
 #pragma once
 
-#include "chessmodel.h"
+#include "chessmodelbinpack.h"
+
+#include <thread>
 
 namespace model {
 
-struct SeraphinaModel : ChessModel<binpackloader::BinpackLoader> {
-    using DataLoader = binpackloader::BinpackLoader;
-
+struct SeraphinaModel : ChessModelBinpack {
+    int          threads = std::thread::hardware_concurrency();
     SparseInput* in1;
     SparseInput* in2;
 
@@ -22,15 +23,11 @@ struct SeraphinaModel : ChessModel<binpackloader::BinpackLoader> {
     float        start_lambda;
     float        end_lambda;
 
-    SeraphinaModel(binpackloader::BinpackLoader&                train_loader,
-                   std::optional<binpackloader::BinpackLoader>& val_loader,
-                   int                                          n_ft,
+    SeraphinaModel(int                                          n_ft,
                    float                                        start_lambda,
                    float                                        end_lambda,
                    int                                          save_rate)
-        : start_lambda(start_lambda)
-        , end_lambda(end_lambda)
-        , ChessModel(train_loader, val_loader) {
+        : ChessModelBinpack(start_lambda, end_lambda) {
 
         in1                    = add<SparseInput>(n_features, 32);
         in2                    = add<SparseInput>(n_features, 32);
@@ -73,7 +70,7 @@ struct SeraphinaModel : ChessModel<binpackloader::BinpackLoader> {
             QuantizerEntry<int32_t>(&l1->bias.values, quant_two),
             QuantizerEntry<int8_t>(&l2->weights.values, quant_two),
             QuantizerEntry<int32_t>(&l2->bias.values, quant_two),
-            QuantizerEntry<int8_t>(&pos_eval->weights.values, 1.0),
+            QuantizerEntry<int8_t>(&pos_eval->weights.values, quant_two),
             QuantizerEntry<int32_t>(&pos_eval->bias.values, quant_two),
         });
     }
@@ -94,12 +91,12 @@ struct SeraphinaModel : ChessModel<binpackloader::BinpackLoader> {
     }
 
     static inline int index(chess::Square piece_square,
-                           chess::Piece  piece,
+                           binpack::chess::Piece  piece,
                            chess::Square king_square,
                            chess::Color  view) {
 
-        const chess::PieceType piece_type  = chess::type_of(piece);
-        const chess::Color     piece_color = chess::color_of(piece);
+        const std::uint8_t piece_type      = static_cast<uint8_t>(piece.type());
+        const std::uint8_t piece_color     = static_cast<uint8_t>(piece.color());
 
         piece_square ^= 56;
         king_square ^= 56;
@@ -117,14 +114,41 @@ struct SeraphinaModel : ChessModel<binpackloader::BinpackLoader> {
 
         auto& target = m_loss->target;
 
-#pragma omp parallel for schedule(static, 64) num_threads(16)
+#pragma omp parallel for schedule(static, 64) num_threads(threads)
         for (int b = 0; b < positions.size(); b++) {
-            const auto& entry = positions[b];
+            const auto pos = positions[b].pos;
+            // fill in the inputs and target values
 
-            DataLoader::set_features(b, entry, in1, in2, index);
+            const auto wKingSq = pos.kingSquare(binpack::chess::Color::White);
+            const auto bKingSq = pos.kingSquare(binpack::chess::Color::Black);
 
-            float p_value  = DataLoader::get_p_value(positions[b]);
-            float w_value  = DataLoader::get_w_value(positions[b]);
+            const auto pieces  = pos.piecesBB();
+
+            for (auto sq : pieces) {
+                const auto         piece                 = pos.pieceAt(sq);
+
+                auto               piece_index_white_pov = index(
+                                                   static_cast<int>(sq),
+                                                   piece,
+                                                   static_cast<int>(wKingSq),
+                                                   static_cast<bool>(binpack::chess::Color::White));
+                auto               piece_index_black_pov = index(
+                                                   static_cast<int>(sq),
+                                                   piece,
+                                                   static_cast<int>(bKingSq),
+                                                   static_cast<bool>(binpack::chess::Color::Black));
+
+                if (pos.sideToMove() == binpack::chess::Color::White) {
+                    in1->sparse_output.set(b, piece_index_white_pov);
+                    in2->sparse_output.set(b, piece_index_black_pov);
+                } else {
+                    in2->sparse_output.set(b, piece_index_white_pov);
+                    in1->sparse_output.set(b, piece_index_black_pov);
+                }
+            }
+
+            float p_value  = positions[b].score;
+            float w_value  = positions[b].result;
 
             float p_target = 1 / (1 + expf(-p_value * sigmoid_scale));
             float w_target = (w_value + 1) / 2.0f;
@@ -136,11 +160,40 @@ struct SeraphinaModel : ChessModel<binpackloader::BinpackLoader> {
         }
     }
 
-    void setup_inputs_and_outputs_only(binpackloader::DataEntry& entry) {
+    void setup_inputs_and_outputs(binpackloader::DataEntry& entry) {
         in1->sparse_output.clear();
         in2->sparse_output.clear();
 
-        DataLoader::set_features(0, entry, in1, in2, index);
+        auto&      target = m_loss->target;
+
+        const auto pos    = entry.pos;
+        // fill in the inputs and target values
+
+        const auto wKingSq = pos.kingSquare(binpack::chess::Color::White);
+        const auto bKingSq = pos.kingSquare(binpack::chess::Color::Black);
+
+        const auto pieces  = pos.piecesBB();
+
+        for (auto sq : pieces) {
+            const auto         piece                 = pos.pieceAt(sq);
+
+            auto               piece_index_white_pov = index(static_cast<int>(sq),
+                                               piece,
+                                               static_cast<int>(wKingSq),
+                                               static_cast<bool>(binpack::chess::Color::White));
+            auto               piece_index_black_pov = index(static_cast<int>(sq),
+                                               piece,
+                                               static_cast<int>(bKingSq),
+                                               static_cast<bool>(binpack::chess::Color::Black));
+
+            if (pos.sideToMove() == binpack::chess::Color::White) {
+                in1->sparse_output.set(0, piece_index_white_pov);
+                in2->sparse_output.set(0, piece_index_black_pov);
+            } else {
+                in2->sparse_output.set(0, piece_index_white_pov);
+                in1->sparse_output.set(0, piece_index_black_pov);
+            }
+        }
     }
 };
 

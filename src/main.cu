@@ -5,6 +5,7 @@
 #include "models/koimodel.h"
 #include "models/Seraphina.h"
 #include "models/Seraphina-PSQT.h"
+#include "models/Seraphina-Berky-Input.h"
 
 #include <fstream>
 #include <limits>
@@ -61,9 +62,7 @@ void training_with_binpackloader(argparse::ArgumentParser& program,
 
     if (model_type == "Seraphina")
     {
-        model::SeraphinaModel model {train_loader,
-                                 val_loader,
-                                 ft_size,
+        model::SeraphinaModel model {ft_size,
                                  startlambda,
                                  endlambda,
                                  save_rate};
@@ -83,13 +82,11 @@ void training_with_binpackloader(argparse::ArgumentParser& program,
             std::cout << "Loaded weights from previous " << *previous << std::endl;
         }
 
-        model.train(total_epochs, epoch_size, val_epoch_size);
+        model.train(train_loader, val_loader, total_epochs, epoch_size, val_epoch_size);
     }
     else if (model_type == "Seraphina-PSQT")
     {
-        model::SeraphinaPSQTModel model {train_loader,
-                                         val_loader,
-                                         ft_size,
+        model::SeraphinaPSQTModel model {ft_size,
                                          startlambda,
                                          endlambda,
                                          save_rate};
@@ -109,7 +106,26 @@ void training_with_binpackloader(argparse::ArgumentParser& program,
             std::cout << "Loaded weights from previous " << *previous << std::endl;
         }
 
-        model.train(total_epochs, epoch_size, val_epoch_size);
+        model.train(train_loader, val_loader, total_epochs, epoch_size, val_epoch_size);
+    } else if (model_type == "Seraphina-Berky-Input") {
+        model::SeraphinaBerkyInputModel model {ft_size, startlambda, endlambda, save_rate};
+
+        model.set_loss(MPE {2.5, true});
+        model.set_lr_schedule(StepDecayLRSchedule {lr, lr_drop_ratio, lr_drop_epoch});
+
+        auto output_dir = program.get("--output");
+        model.set_file_output(output_dir);
+        for (auto& quantizer : model.m_quantizers)
+            quantizer.set_path(output_dir);
+
+        std::cout << "Files will be saved to " << output_dir << std::endl;
+
+        if (auto previous = program.present("--resume")) {
+            model.load_weights(*previous);
+            std::cout << "Loaded weights from previous " << *previous << std::endl;
+        }
+
+        model.train(train_loader, val_loader, total_epochs, epoch_size, val_epoch_size);
     }
 }
 
@@ -126,7 +142,7 @@ int main(int argc, char* argv[]) {
         .help("Total number of epochs to train for")
         .scan<'i', int>();
     program.add_argument("--concurrency")
-        .default_value(16)
+        .default_value(24)
         .help("Sets the number of threads the sf binpack dataloader will use (if using the sf "
               "binpack dataloader.)")
         .scan<'i', int>();
